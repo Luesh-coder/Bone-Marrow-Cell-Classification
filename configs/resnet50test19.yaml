@@ -1,0 +1,40 @@
+# resnet50test19: high learning rate (3e-3)
+# Proposal slide 10 sweep of lr (tests 17-24 sweep lr, weight_decay, dropout).
+#
+# Same as resnet50test1 except:
+#   lr: 3.0e-4 -> 3.0e-3
+#
+# Why:  Head LR 3e-3, backbone 3e-4. Above ~2e-3 head / 2e-4 backbone, AdamW fine-tuning
+#       often starts to damage the pretrained features (Tuning Plan search-space note).
+# Note: Not a Tuning Plan row (the plan covers LR in the Phase B search, B1); this is the
+#       one-change version on the full data. Grid: 1e-4 (17), 3e-4 (test 1), 1e-3 (18),
+#       3e-3 (19), 1e-2 (20), about half a decade apart. lr also scales AdamW's decay
+#       (lr x weight_decay per step), but at weight_decay 1e-4 that is negligible.
+# Compare its validation macro-F1 with test 1 (0.7300), not with the untuned run.
+#
+# bmenv\Scripts\python scripts/train.py --config configs/resnet50test19.yaml
+name: resnet50test19
+model: resnet50
+pretrained: true
+unfreeze: all            # head | last_block | all
+dropout: 0.3
+
+image_size: 224
+aug: medium
+
+epochs: 12               # from test 1 (was 20 in resnet50.yaml)
+patience: 12             # from test 1 (was 4 in resnet50.yaml)
+batch_size: 64
+optimizer: adamw
+lr: 3.0e-3               # CHANGED (was 3.0e-4)
+backbone_lr_mult: 0.1    # backbone LR = 3e-4
+weight_decay: 1.0e-4
+scheduler: cosine
+warmup_epochs: 1.0
+
+loss: weighted_ce
+class_weight_scheme: inv_sqrt
+sampler: none
+
+num_workers: 6           # from test 1 (was 12 in resnet50.yaml)
+seed: 42

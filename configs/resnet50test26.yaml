@@ -1,0 +1,39 @@
+# resnet50test26: test 19 (lr 3e-3) with a second seed (43)
+# Tuning Plan D1 in results/resnet50_results.xlsx (second seed), paired with test 25.
+#
+# Same as resnet50test1 except:
+#   lr: 3.0e-4 -> 3.0e-3     (as in resnet50test19)
+#   seed: 42 -> 43
+#
+# Why:  Test 19 (lr 3e-3) beat test 1 by +0.008, under the 0.01 noise bar. Repeating both
+#       configs with seed 43 (this file and resnet50test25.yaml) shows whether the gap
+#       survives a different head initialisation and data order. Adopt lr 3e-3 only if
+#       it wins on average over both seeds.
+# Compare its validation macro-F1 with test 25 (same seed) and with test 19 (same config).
+#
+# bmenv\Scripts\python scripts/train.py --config configs/resnet50test26.yaml
+name: resnet50test26
+model: resnet50
+pretrained: true
+unfreeze: all            # head | last_block | all
+dropout: 0.3
+
+image_size: 224
+aug: medium
+
+epochs: 12               # from test 1 (was 20 in resnet50.yaml)
+patience: 12             # from test 1 (was 4 in resnet50.yaml)
+batch_size: 64
+optimizer: adamw
+lr: 3.0e-3               # CHANGED (was 3.0e-4), as in test 19
+backbone_lr_mult: 0.1    # backbone LR = 3e-4
+weight_decay: 1.0e-4
+scheduler: cosine
+warmup_epochs: 1.0
+
+loss: weighted_ce
+class_weight_scheme: inv_sqrt
+sampler: none
+
+num_workers: 6           # from test 1 (was 12 in resnet50.yaml)
+seed: 43                 # CHANGED (was 42)

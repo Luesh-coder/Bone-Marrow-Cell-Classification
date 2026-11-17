@@ -1,5 +1,5 @@
 """
-Evaluate a trained model (proposal slide 11), and compare runs.
+Evaluate a trained model and compare runs.
 
     # Any time, on validation
     python scripts/evaluate.py --checkpoint runs/<run>/best.pt --split validation

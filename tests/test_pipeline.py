@@ -251,3 +251,40 @@ def test_config_overrides_are_typed(tmp_path):
         load_config(None, ["model=vgg"])
     with pytest.raises(KeyError):
         load_config(None, ["learning_rate=1"])
+
+
+# ------------------------------------------------------------------------ tune.py
+
+def _load_tune_script():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "scripts" / "tune.py"
+    spec = importlib.util.spec_from_file_location("tune_script", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TRIAL_PARAMS = dict(lr=1e-3, batch_size=64, optimizer="sgd", weight_decay=1e-4, dropout=0.3,
+                    image_size=224, scheduler="cosine", aug="medium", loss="weighted_ce", sampler="none")
+
+
+def test_suggest_config_does_not_sample_pinned_keys():
+    optuna = pytest.importorskip("optuna")
+    tune = _load_tune_script()
+    base = TrainConfig(model="baseline", pretrained=False, optimizer="adamw")
+    params = {k: v for k, v in TRIAL_PARAMS.items() if k != "optimizer"}
+    # FixedTrial raises if asked for a parameter it does not have, so this also checks
+    # that the pinned key is never suggested
+    cfg = tune.suggest_config(optuna.trial.FixedTrial(params), base, fixed={"optimizer"})
+    assert cfg.optimizer == "adamw" and cfg.lr == pytest.approx(1e-3)
+
+
+def test_suggest_config_weighted_sampler_turns_off_loss_weights():
+    optuna = pytest.importorskip("optuna")
+    tune = _load_tune_script()
+    base = TrainConfig(model="baseline", pretrained=False, class_weight_scheme="inv_sqrt")
+    cfg = tune.suggest_config(optuna.trial.FixedTrial({**TRIAL_PARAMS, "sampler": "weighted"}), base)
+    assert cfg.sampler == "weighted" and cfg.class_weight_scheme == "none"
+    cfg = tune.suggest_config(optuna.trial.FixedTrial(TRIAL_PARAMS), base)
+    assert cfg.class_weight_scheme == "inv_sqrt"
