@@ -36,13 +36,14 @@ class TrainConfig:
     out_dir: str = "runs"
     save_checkpoints: bool = True
     num_workers: int = 12                # loader worker processes (no torch, ~0.15 GB each)
-    amp: bool = True                    # bf16 autocast on CUDA
+    amp: bool = True                    # autocast on CUDA: bf16, or fp16 + loss scaling (T4)
 
     # Model
     model: str = "baseline"             # baseline | resnet50 | efficientnet_b0
     pretrained: bool = True             # ImageNet weights (ignored for baseline)
     unfreeze: str = "all"               # head | last_block | all (pretrained models)
     dropout: float = 0.3                # dropout in the classifier head
+    baseline_width: float = 1.0         # baseline CNN channel multiplier (1.0 = 32-64-128-256-256)
 
     # Input / augmentation
     image_size: int = 224               # 128 or 224

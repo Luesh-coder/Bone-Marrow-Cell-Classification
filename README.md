@@ -11,7 +11,9 @@ bone_marrow/   library code, imported by everything else (no entry points)
 scripts/       command-line entry points: train.py, tune.py, evaluate.py
 tools/         dataset utilities: check_images.py, class_distribution.py
 tests/         unit tests (pytest; no dataset or GPU needed)
-configs/       YAML run configs; configs/tuned/ is written by `scripts/tune.py top`
+configs/       YAML run configs; configs/tuned/ is written by `scripts/tune.py top`,
+               configs/colab/ by the Colab notebook
+notebooks/     colab_experiments.ipynb: hyperparameter experiments on a Colab T4
 ```
 
 Run every command from the repository root, because the `configs/` and `runs/` paths are relative to it.
@@ -88,6 +90,18 @@ Each training run writes `runs/<timestamp>_<name>/`:
 | `val_metrics.json`, `val_best/` | Validation metrics of the best epoch, per-class CSV, confusion matrix |
 | `eval_test/` | Written by `scripts/evaluate.py --split test` |
 
+## Hyperparameter experiments on Google Colab (T4)
+
+[`notebooks/colab_experiments.ipynb`](notebooks/colab_experiments.ipynb) runs the one-change experiments on a free Colab T4. For ResNet-50 these are `configs/resnet50test1.yaml`–`16`; the notebook defines the matching baseline CNN list. It:
+
+1. ranks the changes on a stratified 20% training subset (the `screen` stage), by validation macro-F1 against each model's reference;
+2. combines the winners, taking one per interacting group of fields, and repeats the reference and the combination with a second seed;
+3. optionally trains the combination on the full training set (the `full` stage), or you can run its exported config (`configs/colab/*.yaml`) on the RTX 5070.
+
+Each experiment is an ordinary `scripts/train.py` run. Runs are mirrored to Google Drive, so after a Colab disconnect, re-running the notebook skips finished runs and resumes the interrupted one. The test split is never used.
+
+On GPUs without bf16 hardware (compute capability < 8, such as the T4), training autocasts to fp16 with a GradScaler. Ampere and newer, including the RTX 5070, keep bf16. On free Colab's 2 CPU cores the data loader, not the GPU, is usually the bottleneck. The notebook benchmarks it and estimates run times before starting.
+
 ## Imbalance options
 
 These are config fields, and the tuner searches over most of them:
@@ -96,6 +110,8 @@ These are config fields, and the tuner searches over most of them:
 - `sampler: weighted` draws each class with probability ∝ count^-`sampler_power`
 - `rare_aug: strong` applies stronger augmentation to classes with fewer than `rare_threshold` training images
 - `merge: {ABE: EOS}` / `drop: [KSC]` merge or drop classes too small to learn. Report this if you use it.
+
+The baseline CNN's width is a config field too: `baseline_width` multiplies its channel counts (1.0 = 32-64-128-256-256, ~1M parameters; 2.0 ≈ 4M). The default baseline underfits: its final train accuracy (0.82, with augmentation) stayed below validation accuracy (0.84).
 
 ## Timings (RTX 5070, 12 loader workers, measured)
 

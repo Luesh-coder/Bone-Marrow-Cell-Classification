@@ -4,7 +4,8 @@ Training engine shared by scripts/train.py, tune.py and evaluate.py.
     build_loss        cross-entropy, class-weighted cross-entropy, or focal loss
     build_optimizer   AdamW or SGD (momentum 0.9, Nesterov) over param groups
     build_scheduler   linear warmup, then cosine annealing or step decay (per step)
-    train_one_epoch   bf16 autocast, channels_last, optional gradient clipping
+    train_one_epoch   mixed precision (bf16, or fp16 + loss scaling on GPUs without
+                      bf16 such as the T4), channels_last, optional gradient clipping
     evaluate          softmax probabilities + labels for a loader
     fit               full run: validate every epoch, early-stop on validation
                       macro-F1, save best/last checkpoints, history and plots
@@ -16,6 +17,7 @@ Run outputs go to runs/<timestamp>_<name>/:
 """
 
 import csv
+import functools
 import gc
 import json
 import math
@@ -112,9 +114,26 @@ def get_device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+@functools.lru_cache(maxsize=None)   # called every batch; the answer never changes
+def amp_dtype(device):
+    """Autocast dtype for a device: bf16 on Ampere and newer (compute capability >= 8,
+    e.g. the RTX 5070), fp16 on older GPUs such as Colab's T4 (Turing, 7.5), which has
+    no bf16 hardware: bf16 there is emulated and several times slower. fp16 has a
+    narrow range, so it needs a GradScaler (make_scaler)."""
+    if device.type == "cuda" and torch.cuda.get_device_capability(device)[0] < 8:
+        return torch.float16
+    return torch.bfloat16
+
+
 def _autocast(device, enabled):
-    return torch.autocast(device.type, dtype=torch.bfloat16,
+    return torch.autocast(device.type, dtype=amp_dtype(device),
                           enabled=enabled and device.type == "cuda")
+
+
+def make_scaler(device, amp):
+    """Loss scaler for fp16 autocast; a pass-through (enabled=False) for bf16 or fp32."""
+    enabled = amp and device.type == "cuda" and amp_dtype(device) == torch.float16
+    return torch.amp.GradScaler("cuda", enabled=enabled)
 
 
 def _to_device(x, y, device):
@@ -126,7 +145,9 @@ def _to_device(x, y, device):
 
 # ---------------------------------------------------------------------- train / eval
 
-def train_one_epoch(model, loader, loss_fn, opt, sched, device, cfg, desc="train"):
+def train_one_epoch(model, loader, loss_fn, opt, sched, device, cfg, desc="train", scaler=None):
+    if scaler is None:
+        scaler = make_scaler(device, cfg.amp)
     model.train()
     freeze_bn_stats(model)
     loss_sum = torch.zeros((), device=device)
@@ -139,10 +160,12 @@ def train_one_epoch(model, loader, loss_fn, opt, sched, device, cfg, desc="train
             logits = model(x)
         loss = loss_fn(logits.float(), y)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        scaler.scale(loss).backward()
         if cfg.grad_clip > 0:
+            scaler.unscale_(opt)        # clip the true gradients, not the scaled ones
             nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
-        opt.step()
+        scaler.step(opt)                # skips the step if fp16 gradients overflowed
+        scaler.update()
         sched.step()
 
         loss_sum += loss.detach() * len(y)
@@ -199,6 +222,15 @@ def make_run_dir(cfg, run_dir=None):
     return run_dir
 
 
+def _save_atomic(obj, path):
+    """torch.save to a temp file, then rename over `path`, so a reader (a resume after
+    a crash, or the Colab notebook syncing runs/ to Google Drive mid-run) never sees
+    a half-written checkpoint."""
+    tmp = Path(path).with_suffix(".tmp")
+    torch.save(obj, tmp)
+    tmp.replace(path)
+
+
 def _write_history(history, path):
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(history[0]))
@@ -228,6 +260,7 @@ def build_training(cfg, smoke=False, device=None):
     opt = build_optimizer(groups, cfg)
     sched = build_scheduler(opt, cfg, len(train_loader))
     return dict(device=device, data=data, model=model, loss_fn=loss_fn, opt=opt, sched=sched,
+                scaler=make_scaler(device, cfg.amp),
                 train_loader=train_loader, val_loader=val_loader)
 
 
@@ -245,13 +278,14 @@ def fit(cfg, smoke=False, on_epoch_end=None, run_dir=None, resume=False, quiet=F
     cfg.save(run_dir / "config.yaml")
     t = build_training(cfg, smoke=smoke)
     device, data, model = t["device"], t["data"], t["model"]
-    opt, sched, loss_fn = t["opt"], t["sched"], t["loss_fn"]
+    opt, sched, loss_fn, scaler = t["opt"], t["sched"], t["loss_fn"], t["scaler"]
     train_loader, val_loader = t["train_loader"], t["val_loader"]
     names = data.class_names
 
     total, trainable = count_params(model)
     log(f"Run dir: {run_dir}")
-    log(f"Model {cfg.model}: {total / 1e6:.2f}M params ({trainable / 1e6:.2f}M trainable) on {device}")
+    precision = str(amp_dtype(device)).removeprefix("torch.") if cfg.amp and device.type == "cuda" else "fp32"
+    log(f"Model {cfg.model}: {total / 1e6:.2f}M params ({trainable / 1e6:.2f}M trainable) on {device}, {precision}")
     log(f"Train {len(data.splits['train'].labels):,} images, val {len(data.splits['validation'].labels):,}, "
         f"{data.num_classes} classes, {len(train_loader)} steps/epoch")
 
@@ -261,6 +295,11 @@ def fit(cfg, smoke=False, on_epoch_end=None, run_dir=None, resume=False, quiet=F
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["optimizer"])
         sched.load_state_dict(ck["scheduler"])
+        # Absent before fp16 support, and empty when saved by a disabled scaler (bf16
+        # GPU); an enabled scaler refuses an empty state, so a run started on the
+        # RTX 5070 can still resume on a T4 (the scale re-calibrates in a few steps)
+        if ck.get("scaler"):
+            scaler.load_state_dict(ck["scaler"])
         history, best, best_epoch, bad, start = (ck["history"], ck["best"], ck["best_epoch"],
                                                  ck["bad_epochs"], ck["epoch"])
         log(f"Resumed after epoch {start} (best val macro-F1 {best:.4f} at epoch {best_epoch})")
@@ -270,7 +309,7 @@ def fit(cfg, smoke=False, on_epoch_end=None, run_dir=None, resume=False, quiet=F
         for epoch in range(start + 1, cfg.epochs + 1):
             t0 = time.perf_counter()
             tr = train_one_epoch(model, train_loader, loss_fn, opt, sched, device, cfg,
-                                 desc=f"epoch {epoch}/{cfg.epochs}")
+                                 desc=f"epoch {epoch}/{cfg.epochs}", scaler=scaler)
             val_loss, probs, labels = evaluate(model, val_loader, loss_fn, device, cfg.amp, desc="val")
             m = compute_metrics(labels, probs, names)
             row = {"epoch": epoch, **{k: round(v, 6) for k, v in tr.items()},
@@ -287,16 +326,17 @@ def fit(cfg, smoke=False, on_epoch_end=None, run_dir=None, resume=False, quiet=F
                 best, best_epoch, bad, best_metrics = m["macro_f1"], epoch, 0, m
                 (run_dir / "val_metrics.json").write_text(json.dumps(m, indent=2))
                 if cfg.save_checkpoints:
-                    torch.save({"model": model.state_dict(), "config": cfg.to_dict(),
-                                "class_names": names, "epoch": epoch, "val_metrics": m},
-                               run_dir / "best.pt")
+                    _save_atomic({"model": model.state_dict(), "config": cfg.to_dict(),
+                                  "class_names": names, "epoch": epoch, "val_metrics": m},
+                                 run_dir / "best.pt")
             else:
                 bad += 1
             if cfg.save_checkpoints:
-                torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(),
-                            "scheduler": sched.state_dict(), "epoch": epoch, "best": best,
-                            "best_epoch": best_epoch, "bad_epochs": bad, "history": history},
-                           run_dir / "last.pt")
+                _save_atomic({"model": model.state_dict(), "optimizer": opt.state_dict(),
+                              "scheduler": sched.state_dict(), "scaler": scaler.state_dict(),
+                              "epoch": epoch, "best": best, "best_epoch": best_epoch,
+                              "bad_epochs": bad, "history": history},
+                             run_dir / "last.pt")
 
             log(f"epoch {epoch:>3} | train loss {tr['train_loss']:.4f} | val loss {val_loss:.4f} | "
                 f"{summary_line(m)} | {row['epoch_secs']:.0f}s{'  *best*' if improved else ''}")
@@ -364,8 +404,9 @@ def benchmark(cfg, n_batches=50):
             logits = model(x)
         loss = t["loss_fn"](logits.float(), y)
         t["opt"].zero_grad(set_to_none=True)
-        loss.backward()
-        t["opt"].step()
+        t["scaler"].scale(loss).backward()
+        t["scaler"].step(t["opt"])
+        t["scaler"].update()
 
     print(f"Benchmark: {cfg.model} @ {cfg.image_size}px, batch {cfg.batch_size}, "
           f"{cfg.num_workers} workers, aug {cfg.aug}, {n_train:,} train images, device {device}")

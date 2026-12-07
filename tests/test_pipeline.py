@@ -12,7 +12,7 @@ from PIL import Image
 from bone_marrow.config import TrainConfig, load_config
 from bone_marrow.data import (CORRUPT_IMAGES, class_map, class_weights, collate, keep_indices,
                               make_sampler, stratified_indices)
-from bone_marrow.engine import FocalLoss, lr_factor
+from bone_marrow.engine import FocalLoss, amp_dtype, lr_factor, make_scaler, train_one_epoch
 from bone_marrow.metrics import compute_metrics
 from bone_marrow.models import build_model, count_params, freeze_bn_stats, param_groups
 from bone_marrow.preprocess import AUG_PRESETS, augment, normalize, preprocess_image, resize_uint8, transform
@@ -203,6 +203,16 @@ def test_set_trainable_and_param_groups():
     assert n_params == len(list(m.parameters()))
 
 
+
+def test_baseline_width_scales_channels():
+    small = build_model(TrainConfig(model="baseline"), 21)
+    wide = build_model(TrainConfig(model="baseline", baseline_width=2.0), 21)
+    assert wide.features[0].out_channels == 64 and wide.features[-4].out_channels == 512
+    assert count_params(wide)[0] > 3 * count_params(small)[0]
+    with torch.no_grad():
+        assert wide.eval()(torch.zeros(1, 3, 128, 128)).shape == (1, 21)
+
+
 # ------------------------------------------------------------------- loss / sched
 
 def test_focal_gamma_zero_equals_cross_entropy():
@@ -251,3 +261,39 @@ def test_config_overrides_are_typed(tmp_path):
         load_config(None, ["model=vgg"])
     with pytest.raises(KeyError):
         load_config(None, ["learning_rate=1"])
+
+
+# ----------------------------------------------------------------- mixed precision
+
+def test_amp_on_cpu_is_bf16_without_loss_scaling():
+    # fp16 + GradScaler is only for GPUs without bf16 (compute capability < 8, e.g. T4)
+    cpu = torch.device("cpu")
+    assert amp_dtype(cpu) == torch.bfloat16
+    assert not make_scaler(cpu, amp=True).is_enabled()
+
+
+def test_train_one_epoch_runs_with_passthrough_scaler():
+    from bone_marrow.engine import build_optimizer, build_scheduler
+
+    torch.manual_seed(0)
+    cfg = TrainConfig(model="baseline", epochs=1, warmup_epochs=0, amp=False, grad_clip=1.0)
+    model = build_model(cfg, 3)
+    loader = [(np.random.randint(0, 256, (4, 3, 32, 32), dtype=np.uint8),
+               np.array([0, 1, 2, 0], dtype=np.int64)) for _ in range(3)]
+    opt = build_optimizer(param_groups(model, "baseline", 1e-3, 0.0), cfg)
+    sched = build_scheduler(opt, cfg, len(loader))
+    before = [p.detach().clone() for p in model.parameters()]
+    out = train_one_epoch(model, loader, torch.nn.CrossEntropyLoss(), opt, sched,
+                          torch.device("cpu"), cfg)
+    assert np.isfinite(out["train_loss"])
+    assert any(not torch.equal(a, b) for a, b in zip(before, model.parameters()))
+
+
+def test_checkpoint_save_is_atomic(tmp_path):
+    from bone_marrow.engine import _save_atomic
+
+    path = tmp_path / "last.pt"
+    _save_atomic({"epoch": 1}, path)
+    _save_atomic({"epoch": 2}, path)          # overwrite goes through a temp file + rename
+    assert torch.load(path)["epoch"] == 2
+    assert [p.name for p in tmp_path.iterdir()] == ["last.pt"]

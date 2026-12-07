@@ -2,7 +2,8 @@
 Models (proposal slide 8).
 
     baseline         small CNN trained from scratch: 5 x [conv3x3 -> BN -> ReLU ->
-                     max-pool], global average pool, small dropout head (~1M params).
+                     max-pool], global average pool, small dropout head (~1M params;
+                     cfg.baseline_width scales the channel counts).
                      Shows what the data alone can teach.
     resnet50         ImageNet-pretrained ResNet-50 (torchvision IMAGENET1K_V2), final
                      layer replaced with a dropout + 21-class head.
@@ -25,8 +26,14 @@ from torch import nn
 from torchvision import models as tvm
 
 
+# Channels per conv stage; cfg.baseline_width scales them all (1.5 -> ~2.2M params,
+# 2.0 -> ~4M), because the 1M-parameter baseline underfits: its final train accuracy
+# (0.82, with augmentation) stayed below validation accuracy (0.84).
+BASELINE_WIDTHS = (32, 64, 128, 256, 256)
+
+
 class BaselineCNN(nn.Module):
-    def __init__(self, num_classes=21, widths=(32, 64, 128, 256, 256), dropout=0.3, hidden=128):
+    def __init__(self, num_classes=21, widths=BASELINE_WIDTHS, dropout=0.3, hidden=128):
         super().__init__()
         layers, c_in = [], 3
         for w in widths:
@@ -126,7 +133,8 @@ def param_groups(model, arch, lr, weight_decay, backbone_lr_mult=0.1, pretrained
 def build_model(cfg, num_classes):
     """Model for a TrainConfig, with the requested layers unfrozen."""
     if cfg.model == "baseline":
-        m = BaselineCNN(num_classes, dropout=cfg.dropout)
+        widths = tuple(max(8, round(w * cfg.baseline_width)) for w in BASELINE_WIDTHS)
+        m = BaselineCNN(num_classes, widths=widths, dropout=cfg.dropout)
     elif cfg.model == "resnet50":
         m = build_resnet50(num_classes, cfg.pretrained, cfg.dropout)
     elif cfg.model == "efficientnet_b0":
