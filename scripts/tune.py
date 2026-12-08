@@ -24,6 +24,10 @@ Search space:
     aug              light, medium, strong     loss           weighted_ce, focal
     sampler          none, weighted            (unfreeze: pretrained models only)
 
+A key pinned with --set (e.g. --set optimizer=adamw) is left out of the search and
+keeps that value. With sampler=weighted the loss is unweighted (class_weight_scheme
+none): the sampler already rebalances, and both together would double the correction.
+
 Trials that fall below the median of earlier trials at the same epoch are
 stopped early (MedianPruner, after 5 trials and 2 epochs). Progress is stored in
 runs/tuning/<study>.db, so an interrupted search resumes when re-run with the same
@@ -52,22 +56,34 @@ def storage_url(study):
     return f"sqlite:///{(TUNING_DIR / f'{study}.db').resolve().as_posix()}"
 
 
-def suggest_config(trial, base: TrainConfig) -> TrainConfig:
-    p = {
-        "lr": trial.suggest_float("lr", 1e-4, 1e-2, log=True),
-        "batch_size": trial.suggest_categorical("batch_size", [32, 64]),
-        "optimizer": trial.suggest_categorical("optimizer", ["adamw", "sgd"]),
-        "weight_decay": trial.suggest_float("weight_decay", 1e-5, 1e-3, log=True),
-        "dropout": trial.suggest_float("dropout", 0.2, 0.5),
-        "image_size": trial.suggest_categorical("image_size", [128, 224]),
-        "scheduler": trial.suggest_categorical("scheduler", ["cosine", "step"]),
-        "aug": trial.suggest_categorical("aug", ["light", "medium", "strong"]),
-        "loss": trial.suggest_categorical("loss", ["weighted_ce", "focal"]),
-        "sampler": trial.suggest_categorical("sampler", ["none", "weighted"]),
-    }
+SEARCH_SPACE = {
+    "lr": lambda t: t.suggest_float("lr", 1e-4, 1e-2, log=True),
+    "batch_size": lambda t: t.suggest_categorical("batch_size", [32, 64]),
+    "optimizer": lambda t: t.suggest_categorical("optimizer", ["adamw", "sgd"]),
+    "weight_decay": lambda t: t.suggest_float("weight_decay", 1e-5, 1e-3, log=True),
+    "dropout": lambda t: t.suggest_float("dropout", 0.2, 0.5),
+    "image_size": lambda t: t.suggest_categorical("image_size", [128, 224]),
+    "scheduler": lambda t: t.suggest_categorical("scheduler", ["cosine", "step"]),
+    "aug": lambda t: t.suggest_categorical("aug", ["light", "medium", "strong"]),
+    "loss": lambda t: t.suggest_categorical("loss", ["weighted_ce", "focal"]),
+    "sampler": lambda t: t.suggest_categorical("sampler", ["none", "weighted"]),
+}
+UNFREEZE_SPACE = lambda t: t.suggest_categorical("unfreeze", ["head", "last_block", "all"])  # noqa: E731
+
+
+def suggest_config(trial, base: TrainConfig, fixed=frozenset()) -> TrainConfig:
+    """Sample one configuration. Keys in `fixed` (pinned with --set) are not sampled,
+    so they keep the base config's value instead of being overwritten by a sample."""
+    space = dict(SEARCH_SPACE)
     if base.model != "baseline" and base.pretrained:
-        p["unfreeze"] = trial.suggest_categorical("unfreeze", ["head", "last_block", "all"])
-    return TrainConfig.from_dict({**base.to_dict(), **p})
+        space["unfreeze"] = UNFREEZE_SPACE
+    p = {k: suggest(trial) for k, suggest in space.items() if k not in fixed}
+    cfg = TrainConfig.from_dict({**base.to_dict(), **p})
+    # A weighted sampler already rebalances the batches; class-weighted loss on top
+    # would apply the correction twice (~count^-1, ~3,900:1), so the loss goes unweighted.
+    if cfg.sampler == "weighted":
+        cfg.class_weight_scheme = "none"
+    return cfg
 
 
 def export_trials(study, path):
@@ -100,9 +116,11 @@ def cmd_search(args):
     study.set_user_attr("model", args.model)
     study.set_user_attr("subset_fraction", args.subset)
     study.set_user_attr("epochs", args.epochs)
+    fixed = frozenset(kv.split("=", 1)[0].strip() for kv in args.set)
+    study.set_user_attr("fixed", sorted(fixed))
 
     def objective(trial):
-        cfg = suggest_config(trial, base)
+        cfg = suggest_config(trial, base, fixed)
         cfg.name = f"trial{trial.number:03d}"
         trial.set_user_attr("config", cfg.to_dict())
 
