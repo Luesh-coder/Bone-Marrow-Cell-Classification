@@ -1,0 +1,38 @@
+# resnet50test23: lower head dropout (0.2)
+# Proposal slide 10 sweep of dropout (tests 17-24 sweep lr, weight_decay, dropout).
+#
+# Same as resnet50test1 except:
+#   dropout: 0.3 -> 0.2
+#
+# Why:  Bottom of the proposal's dropout range (0.2 to 0.5). Less regularisation of the head.
+# Note: The only dropout is the one before the final linear layer (2048 -> 21); the
+#       backbone has none, so the expected effect is small. Grid: 0.2 (23), 0.3 (test 1),
+#       0.5 (24). Not a Tuning Plan row (Phase B, B1).
+# Compare its validation macro-F1 with test 1 (0.7300), not with the untuned run.
+#
+# bmenv\Scripts\python scripts/train.py --config configs/resnet50test23.yaml
+name: resnet50test23
+model: resnet50
+pretrained: true
+unfreeze: all            # head | last_block | all
+dropout: 0.2             # CHANGED (was 0.3)
+
+image_size: 224
+aug: medium
+
+epochs: 12               # from test 1 (was 20 in resnet50.yaml)
+patience: 12             # from test 1 (was 4 in resnet50.yaml)
+batch_size: 64
+optimizer: adamw
+lr: 3.0e-4
+backbone_lr_mult: 0.1
+weight_decay: 1.0e-4
+scheduler: cosine
+warmup_epochs: 1.0
+
+loss: weighted_ce
+class_weight_scheme: inv_sqrt
+sampler: none
+
+num_workers: 6           # from test 1 (was 12 in resnet50.yaml)
+seed: 42

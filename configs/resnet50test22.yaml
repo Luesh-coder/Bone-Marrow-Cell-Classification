@@ -1,0 +1,40 @@
+# resnet50test22: higher weight decay (1e-3)
+# Proposal slide 10 sweep of weight_decay (tests 17-24 sweep lr, weight_decay, dropout).
+#
+# Same as resnet50test1 except:
+#   weight_decay: 1.0e-4 -> 1.0e-3
+#
+# Why:  Top of the proposal's weight-decay range. More regularisation.
+# Note: AdamW decay is decoupled and scaled by the LR: each step multiplies a weight by
+#       (1 - lr x weight_decay). Over the 12-epoch schedule the head LR sums to ~3.9, so the
+#       total shrink is ~0.004% at 1e-5, ~0.04% at 1e-4 (test 1) and ~0.4% at 1e-3; the
+#       backbone (lr x 0.1) shrinks 10x less. Expect a tie with test 1 within this range.
+#       Grid: 1e-5 (21), 1e-4 (test 1), 1e-3 (22). Not a Tuning Plan row (Phase B, B1).
+# Compare its validation macro-F1 with test 1 (0.7300), not with the untuned run.
+#
+# bmenv\Scripts\python scripts/train.py --config configs/resnet50test22.yaml
+name: resnet50test22
+model: resnet50
+pretrained: true
+unfreeze: all            # head | last_block | all
+dropout: 0.3
+
+image_size: 224
+aug: medium
+
+epochs: 12               # from test 1 (was 20 in resnet50.yaml)
+patience: 12             # from test 1 (was 4 in resnet50.yaml)
+batch_size: 64
+optimizer: adamw
+lr: 3.0e-4
+backbone_lr_mult: 0.1
+weight_decay: 1.0e-3     # CHANGED (was 1.0e-4)
+scheduler: cosine
+warmup_epochs: 1.0
+
+loss: weighted_ce
+class_weight_scheme: inv_sqrt
+sampler: none
+
+num_workers: 6           # from test 1 (was 12 in resnet50.yaml)
+seed: 42

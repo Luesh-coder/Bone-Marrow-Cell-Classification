@@ -12,3 +12,9 @@ runs/
 *.pt
 *.pth
 *.db
+
+# Personal and generated documents (kept local, never committed)
+Claude outputs/
+
+# macOS
+.DS_Store
