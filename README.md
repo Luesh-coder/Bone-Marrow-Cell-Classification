@@ -92,7 +92,7 @@ Each training run writes `runs/<timestamp>_<name>/`:
 
 ## Hyperparameter experiments on Google Colab (T4)
 
-[`notebooks/colab_experiments.ipynb`](notebooks/colab_experiments.ipynb) runs the one-change experiments on a free Colab T4. For ResNet-50 these are `configs/resnet50test1.yaml`–`16`; the notebook defines the matching baseline CNN list. It:
+[`notebooks/colab_experiments.ipynb`](notebooks/colab_experiments.ipynb) runs the one-change experiments on a free Colab T4. For ResNet-50 these are `configs/resnet50test1.yaml`–`24`: tests 17–24 (the lr, weight decay and dropout sweep) have priority `sweep`, and the seed-43 repeats (tests 25–26) are left out because the notebook runs its own second-seed check. The notebook defines the matching baseline CNN list. It:
 
 1. ranks the changes on a stratified 20% training subset (the `screen` stage), by validation macro-F1 against each model's reference;
 2. combines the winners, taking one per interacting group of fields, and repeats the reference and the combination with a second seed;
