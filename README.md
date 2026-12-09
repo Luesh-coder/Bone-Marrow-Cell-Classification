@@ -9,20 +9,21 @@ The class imbalance is severe: about 3,700:1 between the largest class (NGS) and
 ```
 bone_marrow/   library code, imported by everything else (no entry points)
 scripts/       command-line entry points: train.py, tune.py, evaluate.py
-tools/         dataset utilities: check_images.py, class_distribution.py
+tools/         dataset utilities (check_images.py, class_distribution.py) and
+               make_presentation_figures.py
 tests/         unit tests (pytest; no dataset or GPU needed)
 configs/       YAML run configs; configs/tuned/ is written by `scripts/tune.py top`,
                configs/colab/ by the Colab notebook
-notebooks/     colab_experiments.ipynb: hyperparameter experiments on a Colab T4
+notebooks/     colab_experiments.ipynb: experiments and final runs on a Colab T4
+results/       results workbooks and resnet50_tests.csv (every ResNet-50 test, validation)
+presentation_figures/  final charts and RESULTS_SUMMARY.md (the reported numbers)
 ```
-
-Run every command from the repository root, because the `configs/` and `runs/` paths are relative to it.
 
 ## Pipeline
 
 | Step | File | What it does |
 |---|---|---|
-| Preprocess | `bone_marrow/preprocess.py` | Resizes to 224 px (or 128), scales to [0, 1] and applies ImageNet normalization. Train-only augmentation comes in three presets: `light`, `medium` and `strong`. |
+| Preprocess | `bone_marrow/preprocess.py` | Resizes to `image_size` (224 px by default; 128 and 250 are also used), scales to [0, 1] and applies ImageNet normalization. Train-only augmentation comes in three presets: `light`, `medium` and `strong`. |
 | Data | `bone_marrow/data.py`, `bone_marrow/loader.py` | Stratified subsets, class merge/drop, class weights, weighted sampler; a multiprocess batch loader whose workers never import torch |
 | Models | `bone_marrow/models.py` | Baseline CNN (from scratch), pretrained ResNet-50, EfficientNet-B0 fallback |
 | Training | `bone_marrow/engine.py`, `scripts/train.py` | Validates every epoch, early-stops on validation macro-F1, saves checkpoints |
@@ -33,9 +34,25 @@ Run every command from the repository root, because the `configs/` and `runs/` p
 
 Settings live in `configs/*.yaml` (see `bone_marrow/config.py` for every field). Any field can be overridden with `--set key=value`.
 
-## Setup
+## How to run
 
-Create the `bmenv` virtual environment (Python 3.15) in the repository root. The CUDA 13.0 PyTorch wheels support the RTX 50-series (Blackwell) and older GPUs back to Turing (GTX 16xx / RTX 20xx).
+**What you need**
+- **An NVIDIA GPU, for training.** The project was developed on an RTX 5070 under Windows 11 and also runs on Google Colab's free T4 (step 8). Without a GPU, the tests, smoke runs and evaluation still work on the CPU, but a full training run is far too slow. Apple's MPS is not used.
+- **About 7 GB of free disk space** for the dataset. It downloads to the Hugging Face cache on first use.
+- **Python:** 3.15 on Windows (the original setup), or 3.12 on Linux and on macOS 14+ with Apple silicon.
+
+Run every command from the repository root, with the virtual environment activated so that `python` is its interpreter. The `configs/` and `runs/` paths are relative to the root.
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/Luesh-coder/Bone-Marrow-Cell-Classification.git
+cd Bone-Marrow-Cell-Classification
+```
+
+### 2. Setup
+
+**Windows (PowerShell), the original setup.** The CUDA 13.0 PyTorch wheels support the RTX 50-series (Blackwell) and older GPUs back to Turing (GTX 16xx / RTX 20xx).
 
 ```powershell
 py -3.15 -m venv bmenv
@@ -46,38 +63,112 @@ $env:PYYAML_FORCE_LIBYAML = "0"; pip install pyyaml
 pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
 pip install -r requirements.txt
 python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name())"
-python -m pytest -q
 ```
 
-The dataset (~6.9 GB) downloads to the Hugging Face cache on first use. The ImageNet weights (~100 MB) download on the first ResNet-50 run.
+If PowerShell refuses to run `activate`, skip it and call `bmenv\Scripts\python` instead of `python` in every command.
 
-## Workflow
+**Linux and macOS (Python 3.12).** PyPI has the pinned torch 2.14.1 for Python 3.12, so `requirements.txt` installs everything. On macOS this needs Apple silicon and macOS 14 or newer; there is no torch 2.14.1 wheel for Intel Macs.
 
-```powershell
-# 0. Sanity checks: preprocessing, and a 1-epoch run on ~2k images
-python -m bone_marrow.preprocess
-python scripts/train.py --config configs/resnet50.yaml --smoke
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -c "import torch; print(torch.cuda.is_available())"
+```
 
-# 1. Baseline CNN, trained from scratch
-python scripts/train.py --config configs/baseline.yaml
+On Linux with an NVIDIA GPU, if that check prints `False`, install the CUDA build of torch: `pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130`. macOS has no CUDA, so the check prints `False` and training runs on the CPU.
 
-# 2. Fine-tuned ResNet-50
-python scripts/train.py --config configs/resnet50.yaml --benchmark 50   # estimates epoch time first
-python scripts/train.py --config configs/resnet50.yaml
+### 3. Check that everything works
 
-# 3. Tuning: random search on 20% of train, then full runs of the top 3
-python scripts/tune.py search --model resnet50 --trials 30
-python scripts/tune.py top --study resnet50_search --k 3
-python scripts/tune.py full --study resnet50_search --k 3
+```bash
+python -m pytest -q                                                         # 40 unit tests; no dataset or GPU needed
+python -m bone_marrow.preprocess                                            # preprocessing checks (downloads the dataset, ~6.9 GB, first time)
+python scripts/train.py --config configs/resnet50test19.yaml --smoke         # 1 epoch on ~2k images, end to end
+python scripts/train.py --config configs/resnet50test19.yaml --benchmark 50  # img/s and estimated time per epoch
+```
 
-# 4. Final evaluation: run ONCE per final model on the test set
-python scripts/evaluate.py --checkpoint runs/<best_run>/best.pt --split test
+The first ResNet-50 run also downloads the ImageNet weights (~100 MB).
+
+### 4. Train the final models
+
+These are the configs selected on validation macro-F1. The scores come from `presentation_figures/RESULTS_SUMMARY.md`.
+
+| Model | Config | Val macro-F1 | Test macro-F1 | Time (RTX 5070) |
+|---|---|---|---|---|
+| Baseline CNN (tuned by random search) | `configs/tuned/baseline_search_rank1.yaml` | 0.690 | 0.660 | up to ~1 h (30 epochs, early stopping) |
+| ResNet-50 (fine-tuned, lr 3e-3) | `configs/resnet50test19.yaml` | 0.738 | 0.719 | ~40 min (12 epochs) |
+
+```bash
+python scripts/train.py --config configs/tuned/baseline_search_rank1.yaml
+python scripts/train.py --config configs/resnet50test19.yaml
+```
+
+- **Where the results go.** Each run prints its folder (`Run dir: runs/<timestamp>_<name>`) and writes the files listed under [Run outputs](#run-outputs).
+- **Expected variation.** A rerun lands within about ±0.01 of these scores, because data order and GPU arithmetic vary between runs.
+- **Overriding settings.** Any config field can be changed with `--set key=value`, for example `--set seed=43` or `--set num_workers=4`. Use fewer loader workers on a machine with fewer CPU cores or less RAM.
+- **After an interruption.** Continue with `python scripts/train.py --resume runs/<run>`.
+- **A possible replacement for test 19.** `configs/resnet50_best.yaml` combines the best value of every tuned hyperparameter. It replaces test 19 only if it beats it on validation at both seeds 42 and 43 (see [the Colab section](#hyperparameter-experiments-on-google-colab-t4)).
+
+### 5. Evaluate
+
+```bash
+# Validation: any time, as often as you like
+python scripts/evaluate.py --checkpoint runs/<run>/best.pt --split validation
+
+# Test set: ONCE per final model. A second test run of the same checkpoint is refused without --force
+python scripts/evaluate.py --checkpoint runs/<baseline_run>/best.pt --split test
+python scripts/evaluate.py --checkpoint runs/<resnet_run>/best.pt --split test
+
+# Side-by-side table of both models
 python scripts/evaluate.py --compare runs/<baseline_run> runs/<resnet_run> --split test
 ```
 
-An interrupted run continues with `python scripts/train.py --resume runs/<run>`. An interrupted search continues by re-running the same `scripts/tune.py search` command, because the study is stored in `runs/tuning/<study>.db`.
+Each evaluation writes `runs/<run>/eval_<split>/`:
+- `metrics.json`
+- `per_class.csv`
+- `confusion_matrix.png`
+- `predictions.npz`: probabilities and labels
 
-### Outputs
+The default is 8 loader workers; pass `--num-workers 2` on a machine with few cores. Never use the test split to choose between models or settings: choose on validation, then test once.
+
+### 6. Rebuild the presentation figures
+
+```bash
+python tools/class_distribution.py          # class_distribution.csv / .png in the repo root (reads the dataset)
+python tools/make_presentation_figures.py   # writes presentation_figures/*.png; no GPU or torch needed
+```
+
+The figure script reads the two final runs named at its top (`RESNET` and `BASE`), so point those at your own run folders first. Both runs need a test evaluation (`eval_test/`) from step 5.
+
+### 7. Optional: repeat the tuning
+
+```bash
+# One-change ResNet-50 experiments (tests 1-26, ~40 min each on the RTX 5070; each file's header says what it changes)
+for i in $(seq 1 26); do python scripts/train.py --config configs/resnet50test$i.yaml; done     # bash
+1..26 | ForEach-Object { python scripts/train.py --config "configs/resnet50test$($_).yaml" }   # PowerShell
+
+# Optuna random search on 20% of train, then full runs of the top 3
+python scripts/tune.py search --model baseline --trials 30 --study baseline_search
+python scripts/tune.py top --study baseline_search --k 3
+python scripts/tune.py full --study baseline_search --k 3
+```
+
+`configs/baseline.yaml` and `configs/resnet50.yaml` are the untuned starting points. To keep a setting fixed during a search, pass it with `--set` (for example `--set optimizer=adamw`). An interrupted search continues when you re-run the same `search` command, because the study is stored in `runs/tuning/<study>.db`.
+
+### 8. On Google Colab (no local GPU needed)
+
+1. Open [`notebooks/colab_experiments.ipynb` in Colab](https://colab.research.google.com/github/Luesh-coder/Bone-Marrow-Cell-Classification/blob/main/notebooks/colab_experiments.ipynb).
+2. Choose **Runtime → Change runtime type → T4 GPU**, then **File → Save a copy in Drive** so your setting changes are kept.
+3. Check the settings cell in section 1: `FINAL_CONFIGS`, `FINAL_SEEDS` and `RUN_SCREENING`.
+4. Choose **Runtime → Run all**, and allow Google Drive access when asked.
+   - The notebook clones this repository, installs the packages, downloads the dataset, runs the tests and a smoke run, and measures speed. Then it trains.
+   - Results are copied to `MyDrive/bone_marrow_colab/`.
+5. If the session disconnects, open the notebook again and **Run all**. Finished runs are skipped, and an interrupted one resumes from its last epoch.
+
+A free T4 has only 2 CPU cores and trains at about 100 img/s, so one full ResNet-50 run takes 5–6 hours. [The Colab section](#hyperparameter-experiments-on-google-colab-t4) describes what each part of the notebook does.
+
+### Run outputs
 
 Each training run writes `runs/<timestamp>_<name>/`:
 
