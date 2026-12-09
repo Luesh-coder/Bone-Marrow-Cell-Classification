@@ -98,6 +98,8 @@ Each training run writes `runs/<timestamp>_<name>/`:
 2. combines the winners, taking one per interacting group of fields, and repeats the reference and the combination with a second seed;
 3. optionally trains the combination on the full training set (the `full` stage), or you can run its exported config (`configs/colab/*.yaml`) on the RTX 5070.
 
+The tuning itself was finished on the RTX 5070, so the screening runs are off by default (`RUN_SCREENING = False`). Section 10 trains the configs in `FINAL_CONFIGS` on the full training set and compares them with the 5070 runs of the same seed. The default is `configs/resnet50_best.yaml`, the best value of each tuned hyperparameter: test 1 plus the learning rate of test 19 (3e-3, the only change that won at both seeds) and the image size of test 10 (250 px, a tie). It replaces test 19 as the final model only if it wins on validation at both seeds 42 and 43. On a free T4 one run takes about 6 hours (about 45 minutes on the RTX 5070).
+
 Each experiment is an ordinary `scripts/train.py` run. Runs are mirrored to Google Drive, so after a Colab disconnect, re-running the notebook skips finished runs and resumes the interrupted one. The test split is never used.
 
 On GPUs without bf16 hardware (compute capability < 8, such as the T4), training autocasts to fp16 with a GradScaler. Ampere and newer, including the RTX 5070, keep bf16. On free Colab's 2 CPU cores the data loader, not the GPU, is usually the bottleneck. The notebook benchmarks it and estimates run times before starting.

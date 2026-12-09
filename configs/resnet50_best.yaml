@@ -1,0 +1,57 @@
+# resnet50_best: the best value of every tuned hyperparameter, combined
+# Built from results/resnet50_tests.csv (tests 1-26: full training set, validation macro-F1).
+#
+# Same as resnet50test1 except:
+#   lr: 3.0e-4 -> 3.0e-3          (as in resnet50test19)
+#   image_size: 224 -> 250        (as in resnet50test10)
+#
+# How each value was chosen (seed 42; test 1 = 0.7300):
+#   lr               3e-3     1e-4 0.6996 | 3e-4 0.7300 | 1e-3 0.7269 | 3e-3 0.7383 | 1e-2 0.7142.
+#                             The only change that won at both seeds: +0.0082 at seed 42 and
+#                             +0.0084 at seed 43 (test 26 vs test 25).
+#   image_size       250      128 0.7309 | 224 0.7300 | 250 0.7310 (native size, no resampling).
+#                             A three-way tie; 250 is the top value by 0.0001-0.001.
+#   weight_decay     1e-4     1e-5 0.7237 | 1e-3 0.7236
+#   dropout          0.3      0.2 0.7293 | 0.5 0.7202
+#   loss             weighted_ce with inv_sqrt weights. Plain ce 0.6832 | effective_num 0.7259 |
+#                             focal gamma 1 0.7277 | focal gamma 2 0.7223 | weighted sampler 0.7221
+#   label_smoothing  0.0      0.1 scored 0.7241, but with class weights torch also weights the
+#                             smoothing term, so that run did not test plain smoothing (csv note)
+#   aug              medium   strong 0.7194 | strong on the rare classes only 0.5688
+#   batch_size       64       32 with the lr halved 0.7197
+#   optimizer        adamw    sgd (lr 1e-2) 0.7090
+#   unfreeze         all      last_block 0.6824 | head 0.3806
+#   epochs           12       patience = epochs, so the cosine schedule always finishes (test 1)
+#
+# Expect about test 19's score: only lr is a confirmed win, 250 px tied, and the same config
+# moves 0.006-0.009 between runs. Keep test 19 as the final model unless this config beats it
+# on validation at both seeds (seed 42 vs test 19, seed 43 vs test 26). Never choose between
+# them by test-set score.
+#
+# bmenv\Scripts\python scripts/train.py --config configs/resnet50_best.yaml     (~45 min)
+# Colab T4: notebooks/colab_experiments.ipynb, section 10                     (~6 h)
+name: resnet50_best
+model: resnet50
+pretrained: true
+unfreeze: all            # head | last_block | all
+dropout: 0.3
+
+image_size: 250          # CHANGED (was 224), as in test 10
+aug: medium
+
+epochs: 12               # from test 1 (was 20 in resnet50.yaml)
+patience: 12             # from test 1 (was 4 in resnet50.yaml)
+batch_size: 64
+optimizer: adamw
+lr: 3.0e-3               # CHANGED (was 3.0e-4), as in test 19
+backbone_lr_mult: 0.1    # backbone LR = 3e-4
+weight_decay: 1.0e-4
+scheduler: cosine
+warmup_epochs: 1.0
+
+loss: weighted_ce
+class_weight_scheme: inv_sqrt
+sampler: none
+
+num_workers: 6           # from test 1 (was 12 in resnet50.yaml)
+seed: 42
